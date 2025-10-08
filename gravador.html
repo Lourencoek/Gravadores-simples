@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Gravador de Aba do Chrome</title></head>
+<body style="font-family:Arial, sans-serif; padding:16px;">
+  <h2>Gravador de Aba do Chrome (com áudio)</h2>
+  <p>Use para gravar a aba do navegador que contém a aula (marque "Incluir áudio" no diálogo)</p>
+  <label>Nome do arquivo: <input id="name" value="aula" /></label>
+  <button id="start">Iniciar gravação</button>
+  <button id="stop" disabled>Parar gravação</button>
+  <p id="status"></p>
+<script>
+const startBtn = document.getElementById('start');
+const stopBtn = document.getElementById('stop');
+const status = document.getElementById('status');
+const nameInput = document.getElementById('name');
+
+let mediaRecorder;
+let chunks = [];
+
+startBtn.onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: true
+    });
+
+    // Se quiser gravar também o microfone, descomente abaixo:
+     const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+     mic.getAudioTracks().forEach(t => stream.addTrack(t));
+
+    mediaRecorder = new MediaRecorder(stream);
+    chunks = [];
+    mediaRecorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date();
+      const ts = now.toISOString().replace(/[:.]/g,'-');
+      const filename = `${ts}_${nameInput.value || 'gravacao'}.webm`;
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      status.textContent = 'Gravação salva: ' + filename + ' (pasta Downloads)';
+    };
+
+    mediaRecorder.start();
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    status.textContent = 'Gravando...';
+    stream.getVideoTracks()[0].onended = () => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    };
+  } catch (err) {
+    console.error(err);
+    status.textContent = 'Erro ao iniciar: ' + err.message;
+  }
+};
+
+stopBtn.onclick = () => {
+  if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  status.textContent = 'Parando...';
+};
+</script>
+</body>
+</html>

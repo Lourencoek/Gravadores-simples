@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Gravador de Aba do Chrome (com áudio) - Auto-stop com Extensões</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      --text: #111;
+    }
+    html, body {
+      height: 100%;
+    }
+    body {
+      font-family: Arial, sans-serif;
+      color: var(--text);
+      padding: 16px;
+      margin: 0;
+      background-color: #fff;
+      /* Joker background overlay (fundo transparente) */
+      position: relative;
+    }
+
+    /* Fundo decorativo: símbolo do coringa (emojis) - transparente e não interfere com o texto */
+    body::before {
+      content: "🃏";
+      font-size: 64vmin;
+      line-height: 1;
+      color: rgba(0, 0, 0, 0.08);
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 0;
+      pointer-events: none;
+      user-select: none;
+      filter: grayscale(100%);
+    }
+
+    /* Conteúdo principal acima do fundo */
+    .container {
+      position: relative;
+      z-index: 1;
+      max-width: 900px;
+      margin: 0 auto;
+      background: rgba(255, 255, 255, 0.92);
+      border-radius: 8px;
+      padding: 16px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+      border: 1px solid #eee;
+    }
+
+    h2 {
+      margin-top: 0;
+    }
+
+    button {
+      padding: 8px 12px;
+      margin-right: 8px;
+      border: 1px solid #ccc;
+      background: #f6f6f6;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    #timer {
+      font-weight: bold;
+      margin-top: 8px;
+    }
+
+    #status {
+      margin-top: 8px;
+      min-height: 1.2em;
+    }
+
+    .ext-buttons {
+      margin-top: 12px;
+    }
+
+    .ext-buttons button {
+      background: #e9f0ff;
+      border-color: #cbdafc;
+    }
+
+    /* Pequenos ajustes para dispositivos móveis */
+    @media (max-width: 600px) {
+      .container { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container" id="app">
+    <h2>Gravador de Aba do Chrome (com áudio) - Auto-stop com Extensões</h2>
+    <p>Use para gravar a aba do navegador que contém a aula (marque "Incluir áudio" no diálogo)</p>
+
+    <label>Nome do arquivo: <input id="name" value="aula" /></label><br/><br/>
+    <button id="start">Iniciar gravação</button>
+    <button id="stop" disabled>Parar gravação</button>
+
+    <div id="timer">Tempo de gravação: 00:00:00</div>
+    <p id="status" aria-live="polite"></p>
+
+    <div class="ext-buttons" aria-label="Opções de extensão de tempo">
+      <span>Estender duração:</span>
+      <button id="ext10" data-minutes="10" title="Estender em 10 minutos">Estender 10 min</button>
+      <button id="ext20" data-minutes="20" title="Estender em 20 minutos">Estender 20 min</button>
+      <button id="ext30" data-minutes="30" title="Estender em 30 minutos">Estender 30 min</button>
+    </div>
+  </div>
+
+<script>
+  // Elementos
+  const startBtn = document.getElementById('start');
+  const stopBtn = document.getElementById('stop');
+  const ext10Btn = document.getElementById('ext10');
+  const ext20Btn = document.getElementById('ext20');
+  const ext30Btn = document.getElementById('ext30');
+  const nameInput = document.getElementById('name');
+  const timerEl = document.getElementById('timer');
+  const status = document.getElementById('status');
+
+  // Estados da gravação
+  let mediaRecorder;
+  let chunks = [];
+
+  // Tempo
+  let recordingStartTime = null;
+  let timerInterval = null;
+  let notifiedHour1 = false;
+
+  // Duração máxima com extensão
+  const baseMaxDurationMs = 2 * 60 * 60 * 1000; // 2h
+  let extensionsTotalMs = 0;
+  let maxDurationMs = baseMaxDurationMs; // atualizado via recalc
+
+  function recalcMax() {
+    maxDurationMs = baseMaxDurationMs + extensionsTotalMs;
+  }
+
+  // Flags de erro/reset
+  function triggerErrorReset(message) {
+    try {
+      if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+    } catch (e) { /* ignore */ }
+
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = null;
+    extensionsTotalMs = 0;
+    recalcMax();
+
+    timerEl.textContent = 'Tempo de gravação: 00:00:00';
+    status.textContent = message || 'Erro detectado. A gravação foi resetada automaticamente. Por favor, inicie uma nova gravação. Código de recuperação: cmghg3z5n031k1rpz78izvm8r';
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+
+  // Formatar tempo ms -> HH:MM:SS
+  function formatTime(ms) {
+    const totalSeconds = Math.floor(ms / 1000);
+    const h = Math.floor(totalSeconds / 3600);
+    const m = Math.floor((totalSeconds % 3600) / 60);
+    const s = totalSeconds % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(h)}:${pad(m)}:${pad(s)}`;
+  }
+
+  function updateTimer() {
+    if (!recordingStartTime) return;
+    const elapsed = Date.now() - recordingStartTime;
+    const remaining = maxDurationMs - elapsed;
+    timerEl.textContent = 'Tempo de gravação: ' + formatTime(elapsed) + ' | Restante: ' + formatTime(Math.max(0, remaining));
+
+    // A cada hora gravada, sinalizar pela primeira vez
+    if (elapsed >= 60 * 60 * 1000 && !notifiedHour1) {
+      alert('A gravação atingiu 1 hora de duração.');
+      notifiedHour1 = true;
+    }
+
+    // Auto-stop quando o tempo máximo for alcançado
+    if (remaining <= 0) {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+      }
+      if (timerInterval) clearInterval(timerInterval);
+      timerInterval = null;
+      // Não reiniciar automaticamente: o usuário pode iniciar nova gravação
+      status.textContent = 'Tempo máximo alcançado. Gravação parada automaticamente.';
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+  }
+
+  function resetAll() {
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = null;
+    recordingStartTime = null;
+    notifiedHour1 = false;
+    extensionsTotalMs = 0;
+    recalcMax();
+    timerEl.textContent = 'Tempo de gravação: 00:00:00';
+    status.textContent = 'Pronto. Clique em "Iniciar gravação" para começar.';
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+
+  // Iniciar gravação
+  startBtn.onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+
+      // Se quiser gravar também o microfone, descomente abaixo:
+      // const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // mic.getAudioTracks().forEach(t => stream.addTrack(t));
+
+      mediaRecorder = new MediaRecorder(stream);
+      chunks = [];
+      mediaRecorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const now = new Date();
+        const ts = now.toISOString().replace(/[:.]/g,'-');
+        const filename = `${ts}_${nameInput.value || 'gravacao'}.webm`;
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        status.textContent = 'Gravação salva: ' + filename + ' (pasta Downloads)';
+      };
+
+      mediaRecorder.start();
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      status.textContent = 'Gravando...';
+
+      // Iniciar timer
+      recordingStartTime = Date.now();
+      notifiedHour1 = false;
+      timerInterval = setInterval(updateTimer, 1000);
+      updateTimer();
+
+      // Em caso de término da aba/stream
+      if (stream.getVideoTracks()[0]) {
+        stream.getVideoTracks()[0].onended = () => {
+          if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+          if (timerInterval) clearInterval(timerInterval);
+          resetAll();
+        };
+      }
+
+    } catch (err) {
+      console.error(err);
+      status.textContent = 'Erro ao iniciar gravação: ' + (err && err.message ? err.message : String(err));
+      triggerErrorReset('Erro crítico detectado. A gravação foi resetada automaticamente. Por favor, inicie uma nova gravação. Código de recuperação: cmghg3z5n031k1rpz78izvm8r');
+    }
+  };
+
+  // Parar gravação
+  stopBtn.onclick = () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = null;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    status.textContent = 'Gravação parada. Você pode iniciar uma nova gravação.';
+  };
+
+  // Extensões de tempo
+  function extendBy(minutes) {
+    if (!recordingStartTime) {
+      status.textContent = 'Inicie a gravação antes de estender.';
+      return;
+    }
+    const addMs = minutes * 60 * 1000;
+    extensionsTotalMs += addMs;
+    recalcMax();
+    // Aviso simples de confirmação
+    const hoursLeft = Math.max(0, Math.floor((maxDurationMs - (Date.now() - recordingStartTime)) / (60*60*1000)));
+    status.textContent = `Gravação estendida em ${minutes} minutos. Duração máxima atual: 2h + ${Math.round(extensionsTotalMs/60000)} minutos.`;
+  }
+
+  ext10Btn.addEventListener('click', () => extendBy(10));
+  ext20Btn.addEventListener('click', () => extendBy(20));
+  ext30Btn.addEventListener('click', () => extendBy(30));
+
+  // Eventos globais de erro para reset automático
+  window.addEventListener('error', () => {
+    triggerErrorReset('Erro crítico detectado. A gravação foi resetada automaticamente. Por favor, inicie uma nova gravação. Código de recuperação: cmghg3z5n031k1rpz78izvm8r');
+  });
+
+  window.addEventListener('unhandledrejection', () => {
+    triggerErrorReset('Erro crítico não tratado. A gravação foi resetada automaticamente. Por favor, inicie uma nova gravação. Código de recuperação: cmghg3z5n031k1rpz78izvm8r');
+  });
+
+  // Inicialização
+  resetAll();
+</script>
+</body>
+</html>
